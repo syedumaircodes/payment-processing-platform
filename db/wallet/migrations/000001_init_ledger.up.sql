@@ -39,4 +39,41 @@ CREATE TABLE entries (
 CREATE INDEX entries_transaction_id_idx ON entries (transaction_id);
 CREATE INDEX entries_account_id_idx ON entries (account_id);
 
+-- A transaction must have entries, and debits must equal credits in every
+-- currency. This is checked at COMMIT, once all the entries exist.
+CREATE FUNCTION check_transaction_balanced() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    tx_id uuid;
+BEGIN
+    IF TG_TABLE_NAME = 'transactions' THEN
+        tx_id := NEW.id;
+    ELSE
+        tx_id := NEW.transaction_id;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM entries
+        WHERE transaction_id = tx_id
+    ) THEN
+        RAISE EXCEPTION 'transaction % has no entries', tx_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM entries
+        WHERE transaction_id = tx_id
+        GROUP BY currency
+        HAVING SUM(CASE direction WHEN 'debit' THEN amount ELSE -amount END) <> 0
+    ) THEN
+        RAISE EXCEPTION 'transaction % is not balanced', tx_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
 COMMIT;
